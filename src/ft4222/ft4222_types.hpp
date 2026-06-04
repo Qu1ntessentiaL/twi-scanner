@@ -46,8 +46,8 @@ enum FT4222_ClockRate : int {
 };
 
 enum GPIO_Dir : int {
-    GPIO_INPUT = 0,
-    GPIO_OUTPUT = 1,
+    GPIO_OUTPUT = 0,
+    GPIO_INPUT = 1,
 };
 
 enum GPIO_Port : int {

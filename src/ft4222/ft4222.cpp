@@ -104,10 +104,27 @@ void DeviceEnumerator::printDevices() {
 
 namespace {
 
+const char *ft4222StatusHint(FT4222_STATUS status) {
+    switch (status) {
+    case FT4222_GPIO_WRITE_NOT_SUPPORTED:
+        return " (pin is configured as input — use gpio_init to set it as out)";
+    case FT4222_GPIO_NOT_SUPPORTED_IN_THIS_MODE:
+        return " (chip is not in GPIO mode — run gpio_init)";
+    case FT4222_GPIO_EXCEEDED_MAX_PORTNUM:
+        return " (valid ports are 0–3)";
+    case FT4222_IS_NOT_I2C_MODE:
+        return " (not in I2C mode — run i2c_init)";
+    case FT4222_IS_NOT_SPI_MODE:
+        return " (not in SPI mode — run spi_init)";
+    default:
+        return "";
+    }
+}
+
 void checkFT4222Status(FT4222_STATUS status, const std::string &operation) {
     if (status != FT4222_OK) {
         std::ostringstream oss;
-        oss << operation << " failed with FT4222_STATUS: " << status;
+        oss << operation << " failed with FT4222_STATUS: " << status << ft4222StatusHint(status);
         throw std::runtime_error(oss.str());
     }
 }
@@ -123,7 +140,7 @@ void checkFTStatus(FT_STATUS status, const std::string &operation) {
 // Конструкторы и деструктор
 
 /**
- * @brief Конструктор перемещения
+ * @brief Конструктор перемещенияc
  * @param other Объект для перемещения
  *
  * Перемещает владение ресурсами (хэндлы устройства) от другого объекта.
@@ -726,6 +743,11 @@ void FTDevice::initGPIO(GPIO_Dir dir0, GPIO_Dir dir1, GPIO_Dir dir2, GPIO_Dir di
 
     std::lock_guard<std::mutex> lock(pimpl->deviceMutex);
 
+    if (pimpl->currentMode != Mode::Unknown) {
+        FT4222_UnInitialize(pimpl->ftHandle);
+        pimpl->currentMode = Mode::Unknown;
+    }
+
     GPIO_Dir dirs[4] = {dir0, dir1, dir2, dir3};
     FT4222_STATUS status = FT4222_GPIO_Init(pimpl->ftHandle, dirs);
     checkFT4222Status(status, "FT4222_GPIO_Init");
@@ -953,6 +975,39 @@ uint8_t FTDevice::getChipMode() const {
     if (status != FT4222_OK) return 0;
 
     return chipMode;
+}
+
+std::string FTDevice::getChipModeDescription() const {
+    const uint8_t raw = getChipMode();
+    const uint8_t mode = raw & 0x03;
+    std::ostringstream oss;
+    oss << "chip mode " << static_cast<int>(mode) << " (raw 0x" << std::hex
+        << static_cast<int>(raw) << std::dec << ")";
+    switch (mode) {
+    case 0:
+        oss << " — all four pins can be GPIO";
+        break;
+    case 1:
+        oss << " — GPIO0/GPIO1 only; GPIO2/GPIO3 are I2C/SPI";
+        break;
+    case 2:
+        oss << " — GPIO0/GPIO1; GPIO2/GPIO3 often I2C";
+        break;
+    default:
+        oss << " — check FT4222H datasheet for pin mux";
+        break;
+    }
+    return oss.str();
+}
+
+bool FTDevice::gpioPortSupportsOutput(GPIO_Port port) const {
+    const int p = static_cast<int>(port);
+    if (p < 0 || p > 3)
+        return false;
+    if (p <= 1)
+        return true;
+    const uint8_t mode = getChipMode() & 0x03;
+    return mode == 0;
 }
 
 /**

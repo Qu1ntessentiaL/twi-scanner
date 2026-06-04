@@ -266,7 +266,15 @@ FTDevice::Mode FTDevice::getDeviceMode() const {
 }
 
 uint8_t FTDevice::getChipMode() const {
-    return isOpen() ? 0 : 0;
+    return isOpen() ? 1 : 0;
+}
+
+std::string FTDevice::getChipModeDescription() const {
+    return "chip mode 1 (mock) — GPIO0/GPIO1 only; GPIO2/GPIO3 are I2C/SPI";
+}
+
+bool FTDevice::gpioPortSupportsOutput(GPIO_Port port) const {
+    return static_cast<int>(port) <= 1;
 }
 
 void FTDevice::log(const std::string &s) const {

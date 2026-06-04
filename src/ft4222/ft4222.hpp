@@ -384,6 +384,12 @@ public:
      */
     uint8_t getChipMode() const;
 
+    /** Human-readable chip pin mode (from FT4222_GetChipMode). */
+    std::string getChipModeDescription() const;
+
+    /** Whether this GPIO port can be driven as output in the current chip configuration. */
+    bool gpioPortSupportsOutput(GPIO_Port port) const;
+
 private:
     // Структура для сокрытия деталей реализации (Pimpl идиома)
     struct Impl;

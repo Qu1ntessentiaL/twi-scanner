@@ -3,6 +3,8 @@
 #include "ft4222/ft4222.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -16,6 +18,101 @@ static bool requireConnection(const AppContext &ctx) {
         return false;
     }
     return true;
+}
+
+static std::string toLower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+static GPIO_Dir parseGpioDirToken(const std::string &s) {
+    if (s.empty())
+        return GPIO_INPUT;
+    const std::string t = toLower(s);
+    if (t == "out" || t == "output" || t == "o" || t == "1" || t == "high")
+        return GPIO_OUTPUT;
+    return GPIO_INPUT;
+}
+
+static std::string formatGpioDirs(const std::array<GPIO_Dir, 4> &dirs) {
+    std::ostringstream oss;
+    for (int i = 0; i < 4; ++i)
+        oss << "P" << i << "=" << (dirs[i] == GPIO_OUTPUT ? "out" : "in") << " ";
+    return oss.str();
+}
+
+static bool tryParseGpioPinShorthand(const std::string &s, int &pin) {
+    pin = -1;
+    if (s.empty())
+        return false;
+    const std::string t = toLower(s);
+    try {
+        if (t.size() >= 2 && (t[0] == 'd' || t[0] == 'p'))
+            pin = std::stoi(t.substr(1));
+        else if (t.rfind("gpio", 0) == 0 && t.size() > 4)
+            pin = std::stoi(t.substr(4));
+        else if (t.size() == 1 && std::isdigit(static_cast<unsigned char>(t[0])))
+            pin = t[0] - '0';
+        else
+            return false;
+    } catch (const std::exception &) {
+        return false;
+    }
+    return pin >= 0 && pin <= 3;
+}
+
+static std::array<GPIO_Dir, 4> parseGpioInitArgs(std::istringstream &iss, std::string &summary,
+                                                const AppContext &ctx) {
+    std::array<GPIO_Dir, 4> dirs =
+        ctx.gpioDirsSet ? ctx.gpioDirs
+                        : std::array<GPIO_Dir, 4>{GPIO_INPUT, GPIO_INPUT, GPIO_INPUT, GPIO_INPUT};
+    std::vector<std::string> tokens;
+    std::string token;
+    while (iss >> token)
+        tokens.push_back(token);
+
+    if (tokens.empty()) {
+        summary = formatGpioDirs(dirs);
+        return dirs;
+    }
+
+    if (tokens.size() == 1) {
+        int pin = -1;
+        if (tryParseGpioPinShorthand(tokens[0], pin)) {
+            dirs[static_cast<size_t>(pin)] = GPIO_OUTPUT;
+            summary = formatGpioDirs(dirs);
+            return dirs;
+        }
+    }
+
+    if (tokens.size() == 2) {
+        int pin = -1;
+        if (tryParseGpioPinShorthand(tokens[0], pin)) {
+            dirs[static_cast<size_t>(pin)] = parseGpioDirToken(tokens[1]);
+            summary = formatGpioDirs(dirs);
+            return dirs;
+        }
+    }
+
+    dirs = {GPIO_INPUT, GPIO_INPUT, GPIO_INPUT, GPIO_INPUT};
+    for (size_t i = 0; i < dirs.size() && i < tokens.size(); ++i)
+        dirs[i] = parseGpioDirToken(tokens[i]);
+    summary = formatGpioDirs(dirs);
+    return dirs;
+}
+
+static void warnGpioOutputPins(const AppContext &ctx, const std::array<GPIO_Dir, 4> &dirs) {
+    cout << ctx.device.getChipModeDescription() << "\n";
+    for (int p = 0; p < 4; ++p) {
+        if (dirs[p] != GPIO_OUTPUT)
+            continue;
+        if (!ctx.device.gpioPortSupportsOutput(static_cast<GPIO_Port>(p))) {
+            cout << "Warning: P" << p
+                 << " is not a general-purpose output in this chip mode. "
+                    "Use GPIO0 or GPIO1, or change FT4222 hardware mode.\n";
+        }
+    }
 }
 
 void registerDeviceCommands(CommandRouter &router) {
@@ -105,6 +202,13 @@ void registerDeviceCommands(CommandRouter &router) {
             } catch (const exception &e) {
                 cout << "Device mode: (error) " << e.what() << "\n";
             }
+            try {
+                cout << ctx.device.getChipModeDescription() << "\n";
+            } catch (const exception &e) {
+                cout << "Chip mode: (error) " << e.what() << "\n";
+            }
+            if (ctx.gpioDirsSet)
+                cout << "GPIO config: " << formatGpioDirs(ctx.gpioDirs) << "\n";
         },
         "Show device connection status");
 
@@ -341,20 +445,20 @@ void registerDeviceCommands(CommandRouter &router) {
     router.registerCommand("gpio_init",
         [](AppContext &ctx, std::istringstream &iss) {
             if (!requireConnection(ctx)) return;
-            auto parseDir = [](const std::string &s){
-                if (s.empty()) return GPIO_INPUT;
-                char c = std::tolower(static_cast<unsigned char>(s[0]));
-                return (c == 'o' || c == '1') ? GPIO_OUTPUT : GPIO_INPUT;
-            };
-            std::string d0,d1,d2,d3;
-            iss >> d0 >> d1 >> d2 >> d3;
             try {
-                ctx.device.initGPIO(parseDir(d0), parseDir(d1), parseDir(d2), parseDir(d3));
+                std::string summary;
+                const auto dirs = parseGpioInitArgs(iss, summary, ctx);
+                ctx.device.initGPIO(dirs[0], dirs[1], dirs[2], dirs[3]);
+                ctx.gpioDirs = dirs;
+                ctx.gpioDirsSet = true;
                 ctx.mode = DeviceMode::GPIO;
-                cout << "GPIO initialized\n";
-            } catch (const exception &ex) { cout << "gpio_init failed: " << ex.what() << "\n"; }
+                cout << "GPIO initialized: " << summary << "\n";
+                warnGpioOutputPins(ctx, dirs);
+            } catch (const exception &ex) {
+                cout << "gpio_init failed: " << ex.what() << "\n";
+            }
         },
-        "gpio_init [d0 d1 d2 d3] - each: in/out (default in)");
+        "gpio_init [2|d2|2 out|out in in in] - merges with previous dirs");
 
     router.registerCommand("gpio_read",
         [](AppContext &ctx, std::istringstream &iss) {
@@ -367,10 +471,34 @@ void registerDeviceCommands(CommandRouter &router) {
     router.registerCommand("gpio_write",
         [](AppContext &ctx, std::istringstream &iss) {
             if (!requireConnection(ctx)) return;
-            int port; int val; if (!(iss >> port >> val)) { cout << "Usage: gpio_write <port 0-3> <0|1>\n"; return; }
-            try { ctx.device.writeGPIO(static_cast<GPIO_Port>(port), val?true:false); cout << "GPIO" << port << " set to " << val << "\n"; } catch (const exception &ex) { cout << "gpio_write failed: " << ex.what() << "\n"; }
+            int port;
+            int val;
+            if (!(iss >> port >> val)) {
+                cout << "Usage: gpio_write <port 0-3> <0|1>\n";
+                return;
+            }
+            if (port < 0 || port > 3) {
+                cout << "Invalid port " << port << " (use 0-3)\n";
+                return;
+            }
+            if (!ctx.gpioDirsSet || ctx.gpioDirs[static_cast<size_t>(port)] != GPIO_OUTPUT) {
+                cout << "P" << port << " is not an output. Run: gpio_init " << port << "\n";
+                return;
+            }
+            if (!ctx.device.gpioPortSupportsOutput(static_cast<GPIO_Port>(port))) {
+                cout << "GPIO" << port << " cannot be used as output. "
+                     << ctx.device.getChipModeDescription() << "\n"
+                     << "Try: gpio_init 0   then   gpio_write 0 " << val << "\n";
+                return;
+            }
+            try {
+                ctx.device.writeGPIO(static_cast<GPIO_Port>(port), val != 0);
+                cout << "GPIO" << port << " set to " << val << "\n";
+            } catch (const exception &ex) {
+                cout << "gpio_write failed: " << ex.what() << "\n";
+            }
         },
-        "gpio_write <port> <0|1> - set GPIO port (0-3)");
+        "gpio_write <port 0-3> <0|1>");
 
     router.registerCommand("gpio_status",
         [](AppContext &ctx, std::istringstream &) {
