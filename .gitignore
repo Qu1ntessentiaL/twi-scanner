@@ -1,78 +1,37 @@
-# This file is used to ignore files which are generated
-# ----------------------------------------------------------------------------
-
-.idea
+# Каталоги сборки
 build/
-build-*
+build-*/
 cmake-build-*/
+out/
 
-*~
-*.autosave
-*.a
-*.core
-*.moc
+# Артефакты CMake, попадающие в дерево исходников
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+compile_commands.json
+Testing/
+
+# Результат deploy/deploy.sh
+deploy/dist/
+deploy/*.tar.gz
+
+# Объектные файлы и бинарники
 *.o
-*.obj
-*.orig
-*.rej
+*.a
 *.so
 *.so.*
-*_pch.h.cpp
-*_resource.rc
-*.qm
-.#*
-*.*#
-core
-!core/
-tags
-.DS_Store
-.directory
-*.debug
-Makefile*
-*.prl
-*.app
-moc_*.cpp
-ui_*.h
-qrc_*.cpp
-Thumbs.db
-*.res
-*.rc
-/.qmake.cache
-/.qmake.stash
-
-# qtcreator generated files
-*.pro.user*
-CMakeLists.txt.user*
-
-# xemacs temporary files
-*.flc
-
-# Vim temporary files
-.*.swp
-
-# Visual Studio generated files
-*.ib_pdb_index
-*.idb
-*.ilk
-*.pdb
-*.sln
-*.suo
-*.vcproj
-*vcproj.*.*.user
-*.ncb
-*.sdf
-*.opensdf
-*.vcxproj
-*vcxproj.*
-
-# MinGW generated files
-*.Debug
-*.Release
-
-# Python byte code
-*.pyc
-
-# Binaries
-*.dll
 *.exe
 
+# IDE и редакторы
+.idea/
+.vscode/
+.cache/
+*.user
+CMakeLists.txt.user*
+.*.swp
+*~
+
+# Прочее
+.DS_Store
+core

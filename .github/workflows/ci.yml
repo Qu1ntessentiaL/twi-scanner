@@ -6,7 +6,24 @@ on:
 
 jobs:
   build:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debug
+            options: -DCMAKE_BUILD_TYPE=Debug
+          - name: release
+            options: -DCMAKE_BUILD_TYPE=Release
+          - name: sanitizers
+            options: -DCMAKE_BUILD_TYPE=Debug -DTWI_SANITIZE=ON
+          # Путь без readline иначе никогда не собирается и незаметно ломается
+          - name: no-readline
+            options: -DCMAKE_BUILD_TYPE=Debug -DTWI_DISABLE_READLINE=ON
+          - name: clang
+            options: -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
+
     steps:
       - uses: actions/checkout@v4
 
@@ -14,10 +31,58 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libreadline-dev
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DTWI_MOCK_FT4222=ON
+        run: >
+          cmake -S . -B build -G Ninja
+          -DTWI_MOCK_FT4222=ON
+          -DTWI_WERROR=ON
+          ${{ matrix.options }}
 
       - name: Build
         run: cmake --build build
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke test the CLI
+        run: |
+          ./build/twi-scanner --version
+          ./build/twi-scanner --help
+          ./build/twi-scanner -c devices
+          ./build/twi-scanner -c "connect 0" -c i2c_init -c i2c_scan
+          printf 'connect 0\ni2c_init\ni2c_send 50 de ad\n' | ./build/twi-scanner
+
+      - name: Batch mode must report failures through the exit code
+        run: |
+          if ./build/twi-scanner -c "i2c_send 50 ff"; then
+            echo "expected a non-zero exit code for a failed command"
+            exit 1
+          fi
+
+      - name: Bad arguments must fail instead of crashing
+        run: |
+          set +e
+          ./build/twi-scanner -c "connect 0" -c i2c_init -c "i2c_scan zz"
+          code=$?
+          set -e
+          if [ "$code" -ne 1 ]; then
+            echo "expected exit code 1, got $code"
+            exit 1
+          fi
+
+  require-ft4222:
+    name: missing LibFT4222 is a clear configure error
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+
+      - name: Configure must fail with a helpful message
+        run: |
+          if cmake -S . -B build -G Ninja -DTWI_REQUIRE_FT4222=ON 2> err.log; then
+            echo "expected the configure step to fail"
+            exit 1
+          fi
+          cat err.log
+          grep -q "LibFT4222 not found" err.log

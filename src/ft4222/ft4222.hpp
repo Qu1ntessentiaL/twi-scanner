@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -49,6 +50,22 @@ public:
 };
 
 /**
+ * @brief Флаги условий начала и окончания транзакции I2C
+ *
+ * @note  Значения соответствуют константам LibFT4222 для
+ *        FT4222_I2CMaster_WriteEx / FT4222_I2CMaster_ReadEx. Транзакция без
+ *        флага STOP оставляет шину удержанной, поэтому одиночные обмены
+ *        должны использовать StartAndStop.
+ */
+enum class I2CFlag : uint8_t {
+    None = 0x80,          ///< Без условий START/STOP (продолжение транзакции)
+    Start = 0x02,         ///< Только START
+    RepeatedStart = 0x03, ///< Повторный START
+    Stop = 0x04,          ///< Только STOP
+    StartAndStop = 0x06   ///< START и STOP — полная одиночная транзакция
+};
+
+/**
  * @brief Класс для поиска и перечисления FTDI-устройств в системе
  *
  * @note  Предоставляет статический метод для получения списка всех подключенных
@@ -63,6 +80,10 @@ public:
      */
     static std::vector<DeviceInfo> listDevices();
 
+    /**
+     * @brief Напечатать список устройств в стандартный вывод
+     * @throw FtException При ошибке получения списка устройств
+     */
     static void printDevices();
 };
 
@@ -72,11 +93,18 @@ public:
  * @note  Реализует высокоуровневый интерфейс для работы с чипом FT4222H,
  *        поддерживающим режимы I2C Master, SPI Master и GPIO.
  *        Использует Pimpl идиому для сокрытия деталей реализации.
+ *
+ * @warning Класс не потокобезопасен. Один экземпляр должен использоваться
+ *          из одного потока: базовый API D2XX сериализует доступ к устройству
+ *          самостоятельно, а состояние режима здесь не защищено блокировками.
  */
 class FTDevice {
 public:
     /// Тип функции-логгера для вывода отладочной информации
     using Logger = std::function<void(const std::string &)>;
+
+    /// Предикат отмены длительной операции: true означает «прервать»
+    using CancelCheck = std::function<bool()>;
 
     /**
      * @brief Режимы работы FT4222
@@ -85,22 +113,10 @@ public:
      *        Устройство может работать только в одном режиме одновременно.
      */
     enum class Mode {
-        Unknown, ///< Режим не определен или устройство не инициализировано
+        Unknown,    ///< Режим не определен или устройство не инициализировано
         SPI_Master, ///< Режим SPI ведущего (master)
-        SPI_Slave, ///< Режим SPI ведомого (slave) - не поддерживается в данной реализации
         I2C_Master, ///< Режим I2C ведущего (master)
-        I2C_Slave, ///< Режим I2C ведомого (slave) - не поддерживается в данной реализации
-        GPIO ///< Режим общего назначения ввода/вывода
-    };
-
-    /**
-     * @brief Режимы работы GPIO выводов
-     *
-     * @note  Определяет направление каждого GPIO вывода при инициализации.
-     */
-    enum class GPIOMode {
-        Input, ///< Вывод работает на вход
-        Output ///< Вывод работает на выход
+        GPIO        ///< Режим общего назначения ввода/вывода
     };
 
     /**
@@ -133,11 +149,9 @@ public:
         DIV_512 = CLK_DIV_512  ///< Деление на 512
     };
 
-    // Удаляем конструкторы копирования
     FTDevice(const FTDevice &) = delete;
     FTDevice &operator=(const FTDevice &) = delete;
 
-    // Конструкторы перемещения
     FTDevice(FTDevice &&) noexcept;
     FTDevice &operator=(FTDevice &&) noexcept;
 
@@ -146,31 +160,40 @@ public:
      * @param index Индекс устройства в списке (UINT32_MAX для отложенного открытия)
      * @param logger Функция для логирования (nullptr для отключения)
      */
-    FTDevice(uint32_t index = UINT32_MAX, Logger logger = nullptr);
+    explicit FTDevice(uint32_t index = UINT32_MAX, Logger logger = nullptr);
 
     /**
      * @brief Конструктор для открытия устройства по серийному номеру
      * @param serialNumber Серийный номер устройства
      * @param logger Функция для логирования (nullptr для отключения)
      */
-    FTDevice(const std::string &serialNumber, Logger logger = nullptr);
+    explicit FTDevice(const std::string &serialNumber, Logger logger = nullptr);
 
     ~FTDevice();
+
+    /**
+     * @brief Задать или заменить функцию логирования
+     * @param logger Функция логирования (nullptr отключает вывод)
+     */
+    void setLogger(Logger logger);
 
     // Основные операции с устройством
 
     /**
      * @brief Открыть устройство по индексу
      * @param index Индекс устройства в списке FTDI
-     * @throw std::runtime_error Если устройство уже открыто
+     * @throw std::runtime_error Если устройство уже открыто или это не FT4222
      * @throw FtException При ошибке открытия устройства
+     *
+     * @note При любой ошибке хэндл закрывается, а объект остаётся в закрытом
+     *       состоянии, пригодном для повторной попытки открытия.
      */
     void open(uint32_t index);
 
     /**
      * @brief Открыть устройство по серийному номеру
      * @param serialNumber Серийный номер устройства
-     * @throw std::runtime_error Если устройство уже открыто
+     * @throw std::runtime_error Если устройство уже открыто или это не FT4222
      * @throw FtException При ошибке открытия устройства
      */
     void openBySerial(const std::string &serialNumber);
@@ -188,66 +211,44 @@ public:
      */
     bool isOpen() const noexcept;
 
-    // Общие операции чтения/записи
-
-    /**
-     * @brief Прочитать данные из устройства через интерфейс D2XX
-     * @param bytesToRead Количество байт для чтения
-     * @param timeoutMs Таймаут операции в миллисекундах
-     * @return Вектор прочитанных байт (может быть меньше запрошенного)
-     * @throw std::runtime_error Если устройство не открыто
-     * @throw FtException При ошибке чтения
-     */
-    std::vector<uint8_t> read(size_t bytesToRead, unsigned int timeoutMs = 1000);
-
-    /**
-     * @brief Записать данные в устройство через интерфейс D2XX
-     * @param data Данные для записи
-     * @param timeoutMs Таймаут операции в миллисекундах
-     * @throw std::runtime_error Если устройство не открыто
-     * @throw FtException При ошибке записи
-     */
-    void write(const std::vector<uint8_t> &data, unsigned int timeoutMs = 1000);
-
     // Функции I2C Master режима
 
     /**
      * @brief Инициализировать устройство в режиме I2C Master
      * @param speed Скорость шины I2C
-     * @throw std::runtime_error Если устройство не открыто
-     * @throw std::runtime_error При ошибке инициализации
+     * @throw std::runtime_error Если устройство не открыто или при ошибке инициализации
      */
-    void initI2CMaster(I2CSpeed speed = I2CSpeed::S400K) const;
+    void initI2CMaster(I2CSpeed speed = I2CSpeed::S400K);
 
     /**
      * @brief Записать данные на шину I2C
      * @param deviceAddress 7-битный адрес устройства-получателя
      * @param data Данные для передачи
-     * @param flag Флаги транзакции (по умолчанию 0x02 - START)
+     * @param flag Условия START/STOP; по умолчанию полная транзакция
      * @throw std::runtime_error Если устройство не открыто или не в режиме I2C
      * @throw std::runtime_error При ошибке записи или неполной передаче
      */
     void i2cMasterWrite(uint8_t deviceAddress, const std::vector<uint8_t> &data,
-                        uint8_t flag = 0x02) const;
+                        I2CFlag flag = I2CFlag::StartAndStop);
 
     /**
      * @brief Прочитать данные с шины I2C
      * @param deviceAddress 7-битный адрес устройства-отправителя
      * @param bytesToRead Количество байт для чтения
-     * @param flag Флаги транзакции (по умолчанию 0x02 - START)
-     * @return Вектор прочитанных байт
+     * @param flag Условия START/STOP; по умолчанию полная транзакция
+     * @return Вектор прочитанных байт (может быть короче запрошенного)
      * @throw std::runtime_error Если устройство не открыто или не в режиме I2C
      * @throw std::runtime_error При ошибке чтения
      */
     std::vector<uint8_t> i2cMasterRead(uint8_t deviceAddress, size_t bytesToRead,
-                                       uint8_t flag = 0x02);
+                                       I2CFlag flag = I2CFlag::StartAndStop);
 
     /**
-     * @brief Получить статус шины I2C
-     * @return Байт состояния шины I2C
+     * @brief Получить статус контроллера I2C
+     * @return Байт состояния контроллера I2C
      * @throw std::runtime_error Если устройство не открыто или не в режиме I2C
      */
-    uint8_t i2cMasterGetStatus();
+    uint8_t i2cMasterGetStatus() const;
 
     /**
      * @brief Выполнить сброс шины I2C
@@ -259,17 +260,21 @@ public:
      * @brief Просканировать шину I2C и вернуть адреса устройств, ответивших ACK
      * @param startAddress Первый проверяемый адрес (по умолчанию 0x03)
      * @param endAddress Последний проверяемый адрес (по умолчанию 0x77)
-     * @param flag Флаги транзакции (по умолчанию START|STOP = 0x03)
+     * @param cancelled Предикат отмены; проверяется перед каждым адресом
+     * @param flag Условия START/STOP для пробной транзакции
      * @return Вектор 7-битных адресов устройств, ответивших на запрос
      * @throw std::runtime_error Если устройство не открыто или не в режиме I2C
      *
-     * @note Посылает нулевую передачу (только адрес) к каждому адресу и фиксирует,
-     *       какие устройства возвращают подтверждение (ACK). Специальные/зарезервированные
-     *       адреса по умолчанию пропускаются (сканируются 0x03–0x77).
+     * @note Проба выполняется чтением одного байта: FT4222 сообщает о наличии
+     *       устройства только через флаги ADDRESS_NACK/DATA_NACK контроллера,
+     *       поэтому передача нулевой длины здесь неинформативна. Для устройств,
+     *       чувствительных к операции чтения, диапазон следует сузить вручную.
+     * @note Зарезервированные адреса (0x00–0x02 и 0x78–0x7F) по умолчанию
+     *       не сканируются.
      */
-    std::vector<uint8_t> scanI2CBus(uint8_t startAddress = 0x03,
-                                    uint8_t endAddress = 0x77,
-                                    uint8_t flag = 0x06) const;
+    std::vector<uint8_t> scanI2CBus(uint8_t startAddress = 0x03, uint8_t endAddress = 0x77,
+                                    const CancelCheck &cancelled = nullptr,
+                                    I2CFlag flag = I2CFlag::StartAndStop);
 
     // Функции SPI Master режима
 
@@ -318,20 +323,19 @@ public:
 
     /**
      * @brief Инициализировать GPIO выводы
-     * @param dir0 Направление вывода 0
-     * @param dir1 Направление вывода 1
-     * @param dir2 Направление вывода 2
-     * @param dir3 Направление вывода 3
+     * @param directions Направления выводов P0..P3
      * @throw std::runtime_error Если устройство не открыто
+     *
+     * @note Успешно применённые направления запоминаются и доступны через
+     *       gpioDirections(); при ошибке инициализации состояние не меняется.
      */
-    void initGPIO(GPIO_Dir dir0 = GPIO_INPUT, GPIO_Dir dir1 = GPIO_INPUT,
-                  GPIO_Dir dir2 = GPIO_INPUT, GPIO_Dir dir3 = GPIO_INPUT);
+    void initGPIO(const std::array<GPIO_Dir, 4> &directions);
 
     /**
      * @brief Прочитать состояние GPIO вывода
      * @param port Номер вывода (0-3)
      * @return true если высокий уровень, false если низкий
-     * @throw std::runtime_error Если устройство не открыто
+     * @throw std::runtime_error Если устройство не открыто или номер вне 0..3
      */
     bool readGPIO(GPIO_Port port);
 
@@ -339,9 +343,20 @@ public:
      * @brief Установить состояние GPIO вывода
      * @param port Номер вывода (0-3)
      * @param value true для высокого уровня, false для низкого
-     * @throw std::runtime_error Если устройство не открыто
+     * @throw std::runtime_error Если устройство не открыто или номер вне 0..3
      */
     void writeGPIO(GPIO_Port port, bool value);
+
+    /**
+     * @brief Были ли GPIO выводы инициализированы в текущем сеансе
+     */
+    bool gpioInitialized() const;
+
+    /**
+     * @brief Получить последние успешно применённые направления GPIO
+     * @return Направления P0..P3; все входы, если initGPIO не вызывался
+     */
+    std::array<GPIO_Dir, 4> gpioDirections() const;
 
     // Управление настройками устройства
 
@@ -361,6 +376,8 @@ public:
     /**
      * @brief Выполнить программный сброс чипа
      * @throw std::runtime_error Если устройство не открыто
+     *
+     * @note Сбрасывает режим работы и конфигурацию GPIO.
      */
     void resetChip();
 
@@ -396,7 +413,19 @@ private:
     std::unique_ptr<Impl> pimpl;
     Logger m_logger; ///< Функция для логирования (может быть nullptr)
 
-    // Внутренние вспомогательные методы
+    /**
+     * @brief Убедиться, что устройство открыто
+     * @throw std::runtime_error Если устройство закрыто
+     */
+    void requireOpen() const;
+
+    /**
+     * @brief Снять текущую инициализацию перед переходом в другой режим
+     *
+     * @note FT4222 допускает только один активный режим, поэтому переключение
+     *       между I2C, SPI и GPIO требует предварительного FT4222_UnInitialize.
+     */
+    void leaveCurrentMode();
 
     /**
      * @brief Записать сообщение в лог
@@ -404,3 +433,8 @@ private:
      */
     void log(const std::string &s) const;
 };
+
+/**
+ * @brief Человекочитаемое имя режима работы устройства
+ */
+const char *toString(FTDevice::Mode mode);

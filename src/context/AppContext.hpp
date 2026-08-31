@@ -2,26 +2,17 @@
 
 #include "ft4222/ft4222.hpp"
 
-#include <array>
-
-enum class DeviceMode {
-    None,
-    I2C,
-    SPI,
-    GPIO
-};
-
+/**
+ * @brief Состояние сеанса CLI
+ *
+ * @note Режим работы и конфигурация GPIO намеренно не дублируются здесь:
+ *       единственным источником истины является FTDevice, иначе состояния
+ *       расходятся при частично неудачной инициализации.
+ */
 struct AppContext {
-    FTDevice device;
-    DeviceMode mode = DeviceMode::None;
-    std::array<GPIO_Dir, 4> gpioDirs = {GPIO_INPUT, GPIO_INPUT, GPIO_INPUT, GPIO_INPUT};
-    bool gpioDirsSet = false;
+    FTDevice device;         ///< Подключённое устройство (может быть закрыто)
+    bool shouldExit = false; ///< Команда попросила завершить сеанс
+    bool verbose = false;    ///< Включён подробный вывод бэкенда
 
     bool isConnected() const { return device.isOpen(); }
-
-    void reset() {
-        mode = DeviceMode::None;
-        gpioDirsSet = false;
-        gpioDirs = {GPIO_INPUT, GPIO_INPUT, GPIO_INPUT, GPIO_INPUT};
-    }
 };
